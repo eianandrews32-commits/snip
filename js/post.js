@@ -83,7 +83,7 @@ const POST = (() => {
   function apSection() {
     const where = location.hostname.endsWith('github.io') ? '' : ' (the GitHub Pages version)';
     let h = `<section class="pcard"><h3>Auto-post with one button</h3>`;
-    if (inClaude) return h + `<p class="hint" style="margin:0">Auto-posting runs on the public Snip website${where}. Pages inside Claude can't send videos to other websites, so here use the checklist in step 4.</p></section>`;
+    if (inClaude) return h + `<p class="hint" style="margin:0">Auto-posting runs on the public Snip website: <a href="https://eianandrews32-commits.github.io/snip-video-editor/" target="_blank" rel="noopener">open Snip on the web</a>. Pages inside Claude can't send videos to other websites, so here use the checklist in step 4.</p></section>`;
     if (!AP.key) return h + `<p class="hint">Snip posts through <b>Upload-Post</b>, a service TikTok, YouTube, Instagram and the others have approved. You sign in to each app on that app's own page; Snip never sees your passwords.</p>
       <ol class="psteps"><li>Make a free account at <a href="https://www.upload-post.com" target="_blank" rel="noopener">upload-post.com</a>. Free = 10 posts a month; TikTok needs their Basic plan ($24/month).</li><li>In their dashboard, open <b>API Keys</b> and copy your key.</li><li>Paste it here:</li></ol>
       <div class="pai"><input type="password" id="apKey" placeholder="Upload-Post API key" autocomplete="off"><button class="btn pri" data-ap="save">Save</button></div><p class="hint">Saved only in this browser on this device.</p></section>`;
