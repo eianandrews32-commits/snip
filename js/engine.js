@@ -5,6 +5,7 @@ let W = 540, H = 960;
 const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w || 2; c.height = h || 2; return c; };
 const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
 const HASF = 'filter' in ctx;
+const bgSm = mk(32, 56), bgx = bgSm.getContext('2d');
 const mainC = mk(), mx = mainC.getContext('2d'), prevC = mk(), px = prevC.getContext('2d'), curC = mk(), cx = curC.getContext('2d');
 const fxC = mk(), fx2 = fxC.getContext('2d'), smC = mk(), smx = smC.getContext('2d');
 const tR = mk(), tG = mk(), tB = mk();
@@ -41,14 +42,17 @@ function itemStart(it) { if (it.kind) return it.start; const o = lay().find(o =>
 function itemDur(it) { return it.kind ? it.end - it.start : cdur(it); }
 
 /* ---------- media ---------- */
+// main-track clips that come from the same file share one player (less memory, no reloading on splits)
+const elKey = it => it.kind ? it.id : 's:' + it.srcId;
 function elFor(it) {
   const s = SRC[it.srcId]; if (!s) return null; if (s.kind === 'image') return s.img;
-  if (!ELS[it.id] || ELS[it.id]._src !== s.url) {
-    const v = document.createElement('video'); v.src = s.url; v._src = s.url; v.playsInline = true; v.setAttribute('playsinline', ''); v.preload = 'auto';
+  const k = elKey(it);
+  if (!ELS[k] || ELS[k]._src !== s.url) {
+    const v = document.createElement('video'); v.src = s.url; v._src = s.url; v.playsInline = true; v.setAttribute('playsinline', ''); v.preload = 'auto'; v.disableRemotePlayback = true;
     v.addEventListener('seeked', () => { dirty = true; }); v.addEventListener('loadeddata', () => { dirty = true; });
-    ELS[it.id] = v; wire(it.id);
+    ELS[k] = v; wire(k);
   }
-  return ELS[it.id];
+  return ELS[k];
 }
 function srcSize(it, el) { const s = SRC[it.srcId]; if (s.kind === 'image') return [s.img.naturalWidth || s.w, s.img.naturalHeight || s.h]; return [el.videoWidth || s.w, el.videoHeight || s.h]; }
 
@@ -57,8 +61,11 @@ let AC, master, outG, recDest, musicGain, musicNode;
 function ac() {
   if (!AC) {
     AC = new (window.AudioContext || window.webkitAudioContext)();
-    master = AC.createGain(); outG = AC.createGain(); master.connect(outG); outG.connect(AC.destination);
-    try { recDest = AC.createMediaStreamDestination(); master.connect(recDest); } catch (e) { }
+    master = AC.createGain(); outG = AC.createGain();
+    // limiter: stops loud music + video sound from distorting
+    const lim = AC.createDynamicsCompressor(); lim.threshold.value = -2; lim.knee.value = 2; lim.ratio.value = 20; lim.attack.value = .002; lim.release.value = .12;
+    master.connect(lim); lim.connect(outG); outG.connect(AC.destination);
+    try { recDest = AC.createMediaStreamDestination(); lim.connect(recDest); } catch (e) { }
     musicGain = AC.createGain(); musicGain.connect(master);
     for (const id in ELS) wire(id);
   }
@@ -72,34 +79,49 @@ function startMusic(t) {
   musicNode = AC.createBufferSource(); musicNode.buffer = b; musicNode.loop = m.id !== 'own' || !!m.loop; musicNode.connect(musicGain);
   let off = (m.offset || 0) + t; if (musicNode.loop) off = off % b.duration;
   if (off < b.duration) musicNode.start(0, off);
+  musicNode._ac0 = AC.currentTime; musicNode._et0 = t;
 }
+// how far the music has drifted from the timeline (seconds)
+function musicDrift(t) { return musicNode && musicNode._ac0 != null ? (AC.currentTime - musicNode._ac0) - (t - musicNode._et0) : 0; }
 function stopMusic() { if (musicNode) { try { musicNode.stop(); } catch (e) { } musicNode.disconnect(); musicNode = null; } }
 
+let MASTER = null; // the playing main video drives the timeline clock, so it never has to jump to catch up
 function syncMedia(t, playing) {
-  const want = {}, pre = {};
+  const want = {}, pre = {}; MASTER = null;
   const o = at(t);
-  if (o && SRC[o.c.srcId] && SRC[o.c.srcId].kind === 'video') want[o.c.id] = { it: o.c, st: o.c.in + (t - o.start) * o.c.speed, rate: o.c.speed, lt: t - o.start, dur: o.dur };
-  const L = lay();
-  for (const x of L) if (x.start > t && x.start - t < 1.2) pre[x.c.id] = x.c.in;
+  if (o && SRC[o.c.srcId] && SRC[o.c.srcId].kind === 'video') want[elKey(o.c)] = { it: o.c, st: o.c.in + (t - o.start) * o.c.speed, rate: o.c.speed, lt: t - o.start, dur: o.dur, main: o };
   for (const l of P.layers) if (l.kind === 'media' && SRC[l.srcId] && SRC[l.srcId].kind === 'video') {
-    if (t >= l.start && t < l.end) want[l.id] = { it: l, st: Math.min(SRC[l.srcId].dur - .05, l.in + (t - l.start) * l.speed), rate: l.speed, lt: t - l.start, dur: l.end - l.start };
-    else if (l.start > t && l.start - t < 1.2) pre[l.id] = l.in;
+    if (t >= l.start && t < l.end) want[elKey(l)] = { it: l, st: Math.min(SRC[l.srcId].dur - .05, l.in + (t - l.start) * l.speed), rate: l.speed, lt: t - l.start, dur: l.end - l.start };
   }
-  for (const id in want) elFor(want[id].it);
-  for (const id in ELS) {
-    const v = ELS[id], w = want[id], g = GAINS[id];
+  for (const x of lay()) if (x.start > t && x.start - t < 1.2 && SRC[x.c.srcId] && SRC[x.c.srcId].kind === 'video' && !want[elKey(x.c)]) pre[elKey(x.c)] = x.c.in;
+  for (const l of P.layers) if (l.kind === 'media' && l.start > t && l.start - t < 1.2 && SRC[l.srcId] && SRC[l.srcId].kind === 'video') pre[elKey(l)] = l.in;
+  for (const k in want) elFor(want[k].it);
+  for (const k in ELS) {
+    const v = ELS[k], w = want[k], g = GAINS[k];
     if (w) {
       const it = w.it; let vol = it.mute ? 0 : it.vol;
       if (it.fadeIn) vol *= clamp(w.lt / it.fadeIn, 0, 1);
       if (it.fadeOut) vol *= clamp((w.dur - w.lt) / it.fadeOut, 0, 1);
-      if (g) g.gain.value = vol; else v.volume = clamp(vol, 0, 1);
-      if (playing) { v.playbackRate = w.rate; if (v.paused) { v.currentTime = w.st; v.play().catch(() => { }); } else if (Math.abs(v.currentTime - w.st) > .3) v.currentTime = w.st; }
+      if (g) g.gain.setTargetAtTime(vol, AC.currentTime, .015); else v.volume = clamp(vol, 0, 1);
+      if (playing) {
+        const diff = v.currentTime - w.st;
+        if (v.paused) { if (Math.abs(diff) > .04) v.currentTime = w.st; v.playbackRate = w.rate; v.play().catch(() => { }); }
+        else if (w.main) { if (Math.abs(diff) > .75 && !v.seeking) v.currentTime = w.st; v.playbackRate = w.rate; if (v.readyState >= 2 && !v.seeking) MASTER = { v, it, start: w.main.start }; }
+        else if (Math.abs(diff) > 1 && !v.seeking) { v.currentTime = w.st; v.playbackRate = w.rate; }
+        else v.playbackRate = Math.abs(diff) > .05 ? w.rate * (diff > 0 ? .94 : 1.06) : w.rate; // gentle catch-up, no audio jumps
+      }
       else { if (!v.paused) v.pause(); if (Math.abs(v.currentTime - w.st) > .04 && !v.seeking) v.currentTime = w.st; }
     } else {
       if (!v.paused) v.pause();
-      if (pre[id] != null && Math.abs(v.currentTime - pre[id]) > .05 && !v.seeking) v.currentTime = pre[id];
+      if (pre[k] != null && Math.abs(v.currentTime - pre[k]) > .05 && !v.seeking) v.currentTime = pre[k];
     }
   }
+}
+// time on the timeline according to the playing video (null if it can't be trusted right now)
+function masterTime() {
+  const m = MASTER; if (!m || m.v.paused || m.v.ended || m.v.seeking) return null;
+  if (m.v.currentTime >= m.it.out - .06) return null;
+  return m.start + (m.v.currentTime - m.it.in) / m.it.speed;
 }
 
 /* ---------- background removal (MediaPipe selfie segmentation, loaded from jsdelivr) ---------- */
@@ -171,7 +193,7 @@ function shapePath(g, type, cx0, cy0, r, w, h) {
 }
 function process(it, el, sw, sh) {
   const big = (it.key && it.key.on) || (it.rbg && it.rbg.on);
-  const k = Math.min(1, (big ? 720 : 1280) / Math.max(sw, sh)), w = Math.max(2, Math.round(sw * k)), h = Math.max(2, Math.round(sh * k));
+  const exp = typeof E !== 'undefined' && E.exporting, k = Math.min(1, (big ? (exp ? 720 : 480) : 1280) / Math.max(sw, sh)), w = Math.max(2, Math.round(sw * k)), h = Math.max(2, Math.round(sh * k));
   const c = WORK[it.id] || (WORK[it.id] = mk()); if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
   const g = c.getContext('2d', { willReadFrequently: big }); g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, w, h);
   try { g.drawImage(el, 0, 0, w, h); } catch (e) { return null; }
@@ -238,6 +260,8 @@ let hits = [];
 const blendOp = b => (BLENDS.find(x => x[0] === b) || BLENDS[0])[2];
 function drawMedia(g, it, lt, isMain) {
   const el = elFor(it); if (!el) return;
+  if (el.tagName === 'VIDEO' && el.readyState < 2) { if (isMain && !el._shown) { g.save(); g.fillStyle = '#111'; g.fillRect(0, 0, W, H); g.fillStyle = '#777'; g.font = `600 ${Math.round(W * .04)}px Outfit, sans-serif`; g.textAlign = 'center'; g.fillText('Loading video…', W / 2, H / 2); g.restore(); } if (!el._shown) return; }
+  if (el.tagName === 'VIDEO' && el.readyState >= 2) el._shown = true;
   let [sw, sh] = srcSize(it, el); if (!sw || !sh) return;
   let src = el;
   if (needWork(it)) { const c = process(it, el, sw, sh); if (c) src = c; }
@@ -245,7 +269,7 @@ function drawMedia(g, it, lt, isMain) {
   let bs = isMain ? (fill ? Math.max(W / sw, H / sh) : Math.min(W / sw, H / sh)) : Math.min(W / sw, H / sh);
   if (SRC[it.srcId].kind === 'image' && it.kb) bs *= 1 + .08 * clamp(lt / Math.max(itemDur(it), .1), 0, 1);
   const x = kv(it, 'x', lt), y = kv(it, 'y', lt), sc = kv(it, 'scale', lt), rot = kv(it, 'rot', lt), op = kv(it, 'opacity', lt);
-  g.save(); g.globalAlpha = clamp(op, 0, 1); if (!isMain) g.globalCompositeOperation = blendOp(it.blend);
+  g.save(); g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'; g.globalAlpha = clamp(op, 0, 1); if (!isMain) g.globalCompositeOperation = blendOp(it.blend);
   g.translate(W / 2 + x * W, H / 2 + y * H); g.rotate(rot * Math.PI / 180); g.scale(sc * (it.flipH ? -1 : 1), sc * (it.flipV ? -1 : 1));
   if (HASF) { const f = filterCss(it); if (f !== 'none') g.filter = f; }
   const dw = sw * bs, dh = sh * bs;
@@ -259,8 +283,8 @@ function drawBg(g, o, lt) {
   if (b.type === 'grad') { const gr = g.createLinearGradient(0, 0, W, H); gr.addColorStop(0, b.c1 || '#ff5a36'); gr.addColorStop(1, b.c2 || '#3a5bd8'); g.fillStyle = gr; g.fillRect(0, 0, W, H); }
   if (b.type === 'blur' && o) {
     const el = elFor(o.c); if (!el) return; const [sw, sh] = srcSize(o.c, el); if (!sw) return;
-    smC.width = 32; smC.height = Math.max(2, Math.round(32 * H / W)); const k = Math.max(smC.width / sw, smC.height / sh);
-    try { smx.drawImage(el, (smC.width - sw * k) / 2, (smC.height - sh * k) / 2, sw * k, sh * k); g.save(); g.imageSmoothingQuality = 'high'; g.drawImage(smC, 0, 0, W, H); g.fillStyle = '#0003'; g.fillRect(0, 0, W, H); g.restore(); } catch (e) { }
+    const bh = Math.max(2, Math.round(32 * H / W)); if (bgSm.height !== bh) bgSm.height = bh; const k = Math.max(32 / sw, bh / sh);
+    try { bgx.drawImage(el, (32 - sw * k) / 2, (bh - sh * k) / 2, sw * k, sh * k); g.save(); g.imageSmoothingQuality = 'high'; g.drawImage(bgSm, 0, 0, W, H); g.fillStyle = '#0003'; g.fillRect(0, 0, W, H); g.restore(); } catch (e) { }
   }
 }
 function pixelate(g, src, blocks) { smC.width = Math.max(1, Math.round(W / blocks)); smC.height = Math.max(1, Math.round(H / blocks)); smx.drawImage(src, 0, 0, smC.width, smC.height); g.save(); g.imageSmoothingEnabled = false; g.drawImage(smC, 0, 0, W, H); g.restore(); }
@@ -310,7 +334,7 @@ function applyFx(g, f, lt, t, amt, dur) {
   const beat = (P.music && P.music.bpm) ? 60 / P.music.bpm : .5;
   switch (f) {
     case 'glitch': { const S = copyFrame(), on = hash(Math.floor(t * 12)) < .55 * amt + .1; if (on) { for (let i = 0; i < 7; i++) { const y = hash(i + Math.floor(t * 24)) * H, h = H * (.02 + hash(i * 5 + Math.floor(t * 9)) * .08), dx = (hash(i * 13 + Math.floor(t * 30)) - .5) * W * .25 * amt; g.drawImage(S, 0, y, W, h, dx, y, W, h); } g.globalCompositeOperation = 'screen'; g.globalAlpha = .35 * amt; g.drawImage(S, W * .015 * amt, 0); } break; }
-    case 'rgb': { const S = copyFrame(), off = W * .012 * amt * (1 + Math.sin(t * 7)); for (const [c, col] of [[tR, '#ff0000'], [tG, '#00ff00'], [tB, '#0000ff']]) { c.width = W; c.height = H; const x = c.getContext('2d'); x.drawImage(S, 0, 0); x.globalCompositeOperation = 'multiply'; x.fillStyle = col; x.fillRect(0, 0, W, H); } g.fillStyle = '#000'; g.fillRect(0, 0, W, H); g.globalCompositeOperation = 'lighter'; g.drawImage(tR, -off, 0); g.drawImage(tG, 0, 0); g.drawImage(tB, off, 0); break; }
+    case 'rgb': { const S = copyFrame(), off = W * .012 * amt * (1 + Math.sin(t * 7)); for (const [c, col] of [[tR, '#ff0000'], [tG, '#00ff00'], [tB, '#0000ff']]) { if (c.width !== W || c.height !== H) { c.width = W; c.height = H; } const x = c.getContext('2d'); x.globalCompositeOperation = 'source-over'; x.clearRect(0, 0, W, H); x.drawImage(S, 0, 0); x.globalCompositeOperation = 'multiply'; x.fillStyle = col; x.fillRect(0, 0, W, H); } g.fillStyle = '#000'; g.fillRect(0, 0, W, H); g.globalCompositeOperation = 'lighter'; g.drawImage(tR, -off, 0); g.drawImage(tG, 0, 0); g.drawImage(tB, off, 0); break; }
     case 'shake': { const S = copyFrame(), a = W * .03 * amt; g.translate((hash(Math.floor(t * 30)) - .5) * a, (hash(Math.floor(t * 30) + 9) - .5) * a); g.drawImage(S, -W * .03, -H * .03, W * 1.06, H * 1.06); break; }
     case 'pulse': { const S = copyFrame(), ph = (t % beat) / beat, k = 1 + .1 * amt * Math.pow(1 - ph, 3); g.drawImage(S, W * (1 - k) / 2, H * (1 - k) / 2, W * k, H * k); break; }
     case 'zoomblur': { const S = copyFrame(); for (let i = 1; i <= 5; i++) { const k = 1 + i * .025 * amt; g.globalAlpha = .18; g.drawImage(S, W * (1 - k) / 2, H * (1 - k) / 2, W * k, H * k); } break; }
@@ -471,10 +495,11 @@ function render(t, opts = {}) {
   }
 }
 function setRes(short) {
-  const [a, b] = P.aspect.split(':').map(Number), pq = (typeof SET !== 'undefined' && SET.pq) || 540; short = short || (a === b ? Math.round(pq * 1.18) : pq);
+  const [a, b] = P.aspect.split(':').map(Number), pq = (typeof SET !== 'undefined' && SET.pq) || 720; short = short || (a === b ? Math.round(pq * 1.18) : pq);
   if (a < b) { W = short; H = Math.round(short * b / a); } else if (a > b) { H = short; W = Math.round(short * a / b); } else { W = H = short; }
   W += W % 2; H += H % 2;
-  for (const c of [cv, mainC, prevC, curC, fxC]) { c.width = W; c.height = H; }
+  for (const c of [cv, mainC, prevC, curC, fxC]) { c.width = W; c.height = H; const x = c.getContext('2d'); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high'; }
+  prevC._for = null;
   dirty = true;
 }
 const fmt = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return m + ':' + (s < 10 ? '0' : '') + s.toFixed(1); };

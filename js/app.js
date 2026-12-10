@@ -7,8 +7,9 @@ const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platfor
 const isAnd = /Android/i.test(navigator.userAgent);
 
 /* ---------- settings ---------- */
-const SET_DEF = { aspect: '9:16', quality: 1080, fps: 30, autosave: true, trDur: .5, snap: true, tips: true, kfEase: 'smooth', theme: 'auto', pq: 540, photoDur: 3, autoZoom: true, font: 'Outfit', musicVol: .6, safe: false, loop: false, cutQ: 'fast', haptics: true, wake: true, wm: false };
+const SET_DEF = { aspect: '9:16', quality: 1080, fps: 30, autosave: true, trDur: .5, snap: true, tips: true, kfEase: 'smooth', theme: 'auto', pq: 720, photoDur: 3, autoZoom: true, font: 'Outfit', musicVol: .6, safe: false, loop: false, cutQ: 'fast', haptics: true, wake: true, wm: false };
 let SET = { ...SET_DEF }; try { Object.assign(SET, JSON.parse(localStorage.getItem('snip.settings') || '{}')); } catch (e) { }
+if (![480, 720, 1080].includes(SET.pq)) SET.pq = 720; // older versions used a blurrier preview
 const saveSet = () => { try { localStorage.setItem('snip.settings', JSON.stringify(SET)); } catch (e) { } };
 
 /* ---------- storage (IndexedDB) ---------- */
@@ -180,7 +181,7 @@ function settingsModal() {
   const h3 = t => `<h3 style="margin:16px 0 6px">${t}</h3>`;
   modal(`<h2>Settings</h2>
   ${h3('Look')}<label class="hint">Theme</label>${ch('theme', [['auto', 'Match device'], ['dark', 'Dark'], ['light', 'Light']])}
-  ${h3('Speed')}<label class="hint">Preview quality (lower = faster editing on older phones)</label>${ch('pq', [[360, 'Fast'], [540, 'Normal'], [720, 'Sharp']])}
+  ${h3('Speed')}<label class="hint">Preview quality (lower = faster editing on older phones)</label>${ch('pq', [[480, 'Fast'], [720, 'Normal'], [1080, 'Sharp']])}
   <label class="hint">Cut-out AI</label>${ch('cutQ', [['fast', 'Fast'], ['accurate', 'Accurate']])}
   ${h3('New projects')}<label class="hint">Default shape</label>${ch('aspect', [['9:16', '9:16'], ['1:1', '1:1'], ['4:5', '4:5'], ['16:9', '16:9']])}
   <label class="hint">Photo length</label>${ch('photoDur', [[2, '2s'], [3, '3s'], [5, '5s'], [8, '8s']])}
@@ -234,8 +235,10 @@ function tick(now) {
   if (P && !$('#editor').hidden) {
     const T = total();
     if (E.playing) {
-      E.t += dt;
+      const mt = masterTime();
+      E.t = mt != null && Math.abs(mt - (E.t + dt)) < .5 ? mt : E.t + dt;
       if (musicGain) { const m = P.music; let v = m.vol; if (m.fadeIn) v *= clamp(E.t / m.fadeIn, 0, 1); if (m.fadeOut) v *= clamp((T - E.t) / m.fadeOut, 0, 1); musicGain.gain.value = v; }
+      if (musicNode && Math.abs(musicDrift(E.t)) > .2) startMusic(E.t); // keep music locked to the video
       if (E.previewUntil && E.t >= E.previewUntil) { E.previewUntil = 0; pause(); }
       if (E.t >= T) { if (SET.loop && !E.exporting && !E.previewUntil) { E.t = 0; startMusic(0); } else { E.t = T; pause(); if (E.exporting && onExportEnd) onExportEnd(); } }
       dirty = true;
@@ -734,17 +737,23 @@ async function runExport() {
   try { const fs = new Set(P.layers.filter(l => l.kind === 'text').map(l => l.font)); await Promise.all([...fs, 'Space Mono'].map(f => document.fonts.load(`${fontW(f) || '400'} 40px "${f}"`))); } catch (e) { }
   await ensureMusic();
   exportUI('run'); E.exporting = true; const keepSel = E.sel; E.sel = null; setRes(exQ); E.t = 0;
-  const first = P.clips[0]; if (first && SRC[first.srcId].kind === 'video') { const fe = elFor(first); fe.currentTime = first.in; await new Promise(r => { fe.addEventListener('seeked', r, { once: true }); setTimeout(r, 1500); }); }
+  const first = P.clips[0];
+  if (first && SRC[first.srcId].kind === 'video') {
+    // warm up the first video so recording starts with sound and picture right away
+    const fe = elFor(first), gk = GAINS[elKey(first)]; if (gk) gk.gain.value = 0;
+    try { fe.currentTime = first.in; await fe.play(); await new Promise(r => setTimeout(r, 250)); } catch (e) { }
+    fe.pause(); fe.currentTime = first.in; await new Promise(r => { fe.addEventListener('seeked', r, { once: true }); setTimeout(r, 1500); });
+  }
   syncMedia(0, false); render(0, { exporting: true });
   const vs = cv.captureStream(SET.fps), tracks = [...vs.getVideoTracks()]; if (recDest) tracks.push(...recDest.stream.getAudioTracks());
   let chunks = [], cancelled = false;
-  try { rec = new MediaRecorder(new MediaStream(tracks), m ? { mimeType: m, videoBitsPerSecond: exQ >= 1440 ? 16e6 : exQ >= 1080 ? 9e6 : 4.5e6, audioBitsPerSecond: 160e3 } : {}); }
+  try { rec = new MediaRecorder(new MediaStream(tracks), m ? { mimeType: m, videoBitsPerSecond: exQ >= 1440 ? 24e6 : exQ >= 1080 ? 14e6 : 7e6, audioBitsPerSecond: 192e3 } : {}); }
   catch (err) { E.exporting = false; setRes(); toast('Export is not supported in this browser'); closeModal(); return; }
   exMime = rec.mimeType || m || 'video/webm';
   rec.ondataavailable = ev => { if (ev.data && ev.data.size) chunks.push(ev.data); };
   rec._cancel = () => { cancelled = true; };
   rec.onstop = () => { wake(false); vs.getTracks().forEach(t => t.stop()); E.exporting = false; outG.gain.value = 1; setRes(); E.sel = keepSel; renderAll(); if (cancelled) { closeModal(); toast('Export cancelled'); return; } exBlob = new Blob(chunks, { type: exMime.split(';')[0] }); if (E.lastExport) URL.revokeObjectURL(E.lastExport.url); E.lastExport = { pid: P.id, blob: exBlob, mime: exMime, ext: exMime.includes('mp4') ? 'mp4' : 'webm', url: URL.createObjectURL(exBlob) }; exportUI('done'); if (!$('#post').hidden) POST.render(); };
-  outG.gain.value = 0; onExportEnd = () => setTimeout(() => rec && rec.state !== 'inactive' && rec.stop(), 300);
+  outG.gain.value = 0; onExportEnd = () => setTimeout(() => rec && rec.state !== 'inactive' && rec.stop(), 120);
   wake(true); rec.start(500); E.playing = true; last = performance.now(); startMusic(0); setPlayIco();
   const prog = () => { if (!E.exporting) return; const p = Math.min(100, Math.round(E.t / Math.max(.01, total()) * 100)); const b = $('#exBar'), t = $('#exPct'); if (b) b.style.width = p + '%'; if (t) t.textContent = p + '%. Keep this screen open and awake.'; requestAnimationFrame(prog); }; prog();
 }
