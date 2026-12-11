@@ -47,6 +47,7 @@ const elKey = it => it.kind ? it.id : 's:' + it.srcId;
 function elFor(it) {
   const s = SRC[it.srcId]; if (!s) return null; if (s.kind === 'image') return s.img;
   const k = elKey(it);
+  if (window.__ovr && window.__ovr[k]) return window.__ovr[k]; // fast export: decoded frame
   if (!ELS[k] || ELS[k]._src !== s.url) {
     const v = document.createElement('video'); v.src = s.url; v._src = s.url; v.playsInline = true; v.setAttribute('playsinline', ''); v.preload = 'auto'; v.disableRemotePlayback = true;
     v.addEventListener('seeked', () => { dirty = true; }); v.addEventListener('loadeddata', () => { dirty = true; });
@@ -54,7 +55,7 @@ function elFor(it) {
   }
   return ELS[k];
 }
-function srcSize(it, el) { const s = SRC[it.srcId]; if (s.kind === 'image') return [s.img.naturalWidth || s.w, s.img.naturalHeight || s.h]; return [el.videoWidth || s.w, el.videoHeight || s.h]; }
+function srcSize(it, el) { const s = SRC[it.srcId]; if (s.kind === 'image') return [s.img.naturalWidth || s.w, s.img.naturalHeight || s.h]; return [el.videoWidth || el.width || s.w, el.videoHeight || el.height || s.h]; }
 
 /* ---------- audio ---------- */
 let AC, master, outG, recDest, musicGain, musicNode;
@@ -146,8 +147,15 @@ const SEG = {
     });
     return this.p;
   },
+  // wait for the mask of exactly this frame (used by fast export)
+  async now(id, el) {
+    const c = this.inC, w = el.width || el.videoWidth, h = el.height || el.videoHeight, k = ((typeof SET !== 'undefined' && SET.cutQ === 'accurate') ? 320 : 192) / Math.max(w, h);
+    c.width = Math.max(2, Math.round(w * k)); c.height = Math.max(2, Math.round(h * k)); c.getContext('2d').drawImage(el, 0, 0, c.width, c.height);
+    while (this.busy) await new Promise(r => setTimeout(r, 5));
+    this.busy = true; this.cur = id; try { await this.m.send({ image: c }); } catch (e) { } this.busy = false;
+  },
   req(id, el, sw, sh) {
-    if (this.st !== 'ready' || this.busy) return;
+    if (this.st !== 'ready' || this.busy || this.hold) return;
     const c = this.inC, k = ((typeof SET !== 'undefined' && SET.cutQ === 'accurate') ? 320 : 192) / Math.max(sw, sh); c.width = Math.max(2, Math.round(sw * k)); c.height = Math.max(2, Math.round(sh * k));
     try { c.getContext('2d').drawImage(el, 0, 0, c.width, c.height); } catch (e) { return; }
     this.busy = true; this.cur = id;

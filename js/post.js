@@ -24,6 +24,8 @@ const POST = (() => {
   const UP = 'https://api.upload-post.com/api', UPID = { tiktok: 'tiktok', youtube: 'youtube', instagram: 'instagram', facebook: 'facebook', x: 'x', threads: 'threads', linkedin: 'linkedin', pinterest: 'pinterest', bluesky: 'bluesky' };
   const YTCAT = { 'Film & Animation': 1, 'Autos & Vehicles': 2, 'Music': 10, 'Pets & Animals': 15, 'Sports': 17, 'Travel & Events': 19, 'Gaming': 20, 'People & Blogs': 22, 'Comedy': 23, 'Entertainment': 24, 'News & Politics': 25, 'Howto & Style': 26, 'Education': 27, 'Science & Technology': 28, 'Nonprofits & Activism': 29 };
   const inClaude = !!window.claude;
+  // phones (outside Claude) can hand the video straight to TikTok, Instagram, YouTube… through the share sheet
+  const canShareFiles = (() => { try { return !inClaude && !!navigator.canShare && navigator.canShare({ files: [new File([new Blob(['x'])], 'a.mp4', { type: 'video/mp4' })] }); } catch (e) { return false; } })();
   let AP = {}; try { AP = JSON.parse(localStorage.getItem('snip.autopost') || '{}'); } catch (e) { }
   const saveAP = () => { try { localStorage.setItem('snip.autopost', JSON.stringify(AP)); } catch (e) { } };
   const ST = { busy: false, msg: '', link: '', results: null };
@@ -157,9 +159,9 @@ const POST = (() => {
     </section>
     <section class="pcard"><h3>3. Check each app</h3>${apps.length ? apps.map(p => { const c = caption(p), w = warnings(p); return `<div class="pprev" style="--pc:${p.c}"><div class="ph3"><b>${p.n}</b><span class="${c.length > p.cap ? 'bad' : ''}">${c.length}/${p.cap}</span></div>${p.title ? `<div class="ptitle">${esc(d.title || 'No title yet')}</div>` : ''}<pre>${esc(c) || '<span class="hint">Caption is empty</span>'}</pre>${w.map(x => `<div class="pwarn">${esc(x)}</div>`).join('')}<details ${d.custom[p.id] ? 'open' : ''}><summary>Customise for ${p.n}</summary><textarea data-custom="${p.id}" rows="3" placeholder="Leave empty to use the caption above">${esc(d.custom[p.id] || '')}</textarea></details></div>`; }).join('') : '<div class="empty">Pick at least one app above.</div>'}</section>
     <section class="pcard" id="pgo"><h3>4. Post</h3>${d.when ? `<p class="hint">Scheduled for ${esc(new Date(d.when).toLocaleString())}. In each app, use its Schedule option and pick this time.</p>` : ''}
-      ${apGo()}<div class="bar"><i style="width:${apps.length ? done / apps.length * 100 : 0}%"></i></div><p class="hint">${done} of ${apps.length} posted</p>
+      ${apGo()}${freeGo(apps, d, v)}<div class="bar"><i style="width:${apps.length ? done / apps.length * 100 : 0}%"></i></div><p class="hint">${done} of ${apps.length} posted</p>
       ${apps.map((p, i) => `<div class="pstep ${d.done[p.id] ? 'done' : ''}" style="--pc:${p.c}"><div class="pnum">${d.done[p.id] ? '✓' : i + 1}</div><div class="pbody"><b>${p.n}</b>${ACC[p.id] ? ` <small>${esc(ACC[p.id])}</small>` : ''}<div class="acts">
-        <button class="btn pri sm" data-share="${p.id}" ${v ? '' : 'disabled'}>Copy caption + save video</button>
+        <button class="btn pri sm" data-share="${p.id}" ${v ? '' : 'disabled'}>${canShareFiles ? 'Share to ' + p.n : 'Copy caption + save video'}</button>
         ${p.title ? `<button class="btn sm" data-copy="title">Copy title</button>` : ''}${p.yt && tagsArr().length ? `<button class="btn sm" data-copy="ytags">Copy tags</button>` : ''}${p.thumb && thumbBlob ? `<button class="btn sm" data-p="saveThumb">Save thumbnail</button>` : ''}
         <a class="btn sm" href="${p.url}" target="_blank" rel="noopener">Open ${p.n}</a>
         <button class="btn sm" data-done="${p.id}">${d.done[p.id] ? 'Undo' : 'Mark posted'}</button></div>
@@ -168,7 +170,14 @@ const POST = (() => {
     </section></div>`;
     $('#postBody').innerHTML = h;
   }
+  function freeGo(apps, d, v) {
+    const next = apps.find(p => !d.done[p.id]); if (!apps.length) return '';
+    if (!next) return `<div class="status">✓ Posted to all ${apps.length} apps. Nice!</div>`;
+    return `<div class="pfree"><b>Free: 2 taps per app</b><p class="hint" style="margin:4px 0 8px">${canShareFiles ? `Tap the button, pick <b>${next.n}</b> in the list that pops up, then paste the caption (already copied) and post. Come back here for the next app.` : inClaude ? 'Tap the button to copy the caption and save the video, then open the app, pick the video and paste.' : 'Tap the button to copy the caption and save the video. Then open the app, pick the video and paste. (On a phone, this opens the app list directly.)'}</p>
+      <button class="big" data-next="${next.id}" ${v ? '' : 'disabled'} style="background:${next.c};color:${next.ink || '#fff'}">${canShareFiles ? 'Share to ' + next.n : 'Get ready for ' + next.n} (${apps.indexOf(next) + 1} of ${apps.length})</button>${!canShareFiles ? `<div class="acts"><a class="btn" style="flex:1" href="${next.url}" target="_blank" rel="noopener">Open ${next.n} ↗</a><button class="btn" data-done="${next.id}">Posted, next app ✓</button></div>` : `<button class="btn sm" data-done="${next.id}" style="margin-top:6px">Skip / already posted</button>`}</div>`;
+  }
   function tipFor(p) {
+    if (canShareFiles) return `Tap Share to ${p.n}, choose ${p.n} in the list, paste the caption (already copied), then post.`;
     const ios = isIOS, ph = ios ? 'In the share sheet, tap Save Video (or pick the app directly).' : 'The video saves to your Downloads.';
     const steps = { tiktok: 'Open TikTok → + → Upload, pick the video, paste the caption.', youtube: 'Open YouTube → Create → Upload, paste the title and description, add the thumbnail.', instagram: 'Open Instagram → + → Reel, pick the video, paste the caption.', facebook: 'Open Facebook → Reel → Create, pick the video, paste the caption.', x: 'Open X → Post, add the video, paste the text.', truth: 'Open Truth Social → new Truth, attach the video, paste the text.', threads: 'Open Threads → new thread, attach the video, paste.', snapchat: 'Open Snapchat → Spotlight upload, pick the video, paste.', pinterest: 'Create Pin, upload the video, paste the title and description.', linkedin: 'Start a post → Video, pick the file, paste.', rumble: 'Upload, pick the file, paste the title and description.', bluesky: 'New post, attach the video, paste the text.' };
     return ph + ' ' + steps[p.id];
@@ -180,8 +189,8 @@ const POST = (() => {
     const name = `${(P.name || 'video').replace(/[^\w-]+/g, '-').slice(0, 30)}-${p.id}.${v.ext}`;
     // outside the Claude app, the phone's share sheet can send straight to TikTok, Instagram, YouTube…
     const file = new File([v.blob], name, { type: v.blob.type });
-    if (!window.claude && navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], text: cap }); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
-    saveFile(v.blob, name);
+    if (canShareFiles && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: pp().title || undefined, text: cap }); return true; } catch (e) { if (e && e.name === 'AbortError') return false; } }
+    saveFile(v.blob, name); return false;
   }
   async function thumbFromFrame() { render0(); const c = mk(1280, 720), g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, 1280, 720); const k = Math.max(1280 / cv.width, 720 / cv.height); if (P.aspect === '16:9') g.drawImage(cv, 0, 0, 1280, 720); else { g.filter = 'blur(20px)'; g.drawImage(cv, (1280 - cv.width * k) / 2, (720 - cv.height * k) / 2, cv.width * k, cv.height * k); g.filter = 'none'; const k2 = 720 / cv.height; g.drawImage(cv, (1280 - cv.width * k2) / 2, 0, cv.width * k2, 720); } setThumb(await new Promise(r => c.toBlob(r, 'image/png'))); }
   function render0() { syncMedia(E.t, false); render(E.t, { exporting: true }); }
@@ -213,6 +222,7 @@ const POST = (() => {
       if (x.tgf) { d[x.tgf] = !d[x.tgf]; changed(); paint(); }
       if (x.done) { d.done[x.done] = !d.done[x.done]; changed(); paint(); buzz(); }
       if (x.share) share(PLAT.find(p => p.id === x.share));
+      if (x.next) { const p = PLAT.find(q => q.id === x.next); const ok = await share(p); if (ok || !canShareFiles) { if (ok) { d.done[p.id] = true; changed(); buzz(); } paint(); } }
       if (x.copy === 'title') copy(d.title);
       if (x.copy === 'ytags') copy(tagsArr().join(', ').slice(0, 500));
       if (x.ap) {

@@ -54,7 +54,7 @@ function probe(url) {
   return new Promise(res => {
     const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'metadata'; v.src = url; let done = false;
     const fin = () => { if (done) return; done = true; res({ dur: isFinite(v.duration) && v.duration > 0 ? v.duration : 10, w: v.videoWidth || 1080, h: v.videoHeight || 1920 }); };
-    v.onloadedmetadata = fin; v.onerror = fin; setTimeout(fin, 2000);
+    v.onloadedmetadata = fin; v.onerror = fin; setTimeout(fin, 1200);
   });
 }
 function videoThumb(id) {
@@ -76,10 +76,11 @@ async function fastImage(blob) {
 function smallThumb(img, w, h) { const k = 120 / Math.max(w, h), c = mk(Math.max(2, Math.round(w * k)), Math.max(2, Math.round(h * k))); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', .6); }
 async function addMedia(blob, name) {
   const id = uid(), url = URL.createObjectURL(blob), kind = (blob.type || '').startsWith('image') || /\.(jpe?g|png|webp|gif|heic)$/i.test(name || '') ? 'image' : 'video';
-  if (kind === 'image') { const f = await fastImage(blob); SRC[id] = { kind, img: f.img, url, w: f.w, h: f.h, dur: 3600, thumb: smallThumb(f.img, f.w, f.h), name }; }
-  else { const i = await probe(url); SRC[id] = { kind, url, w: i.w, h: i.h, dur: i.dur, thumb: '', name }; }
-  const s = SRC[id];
-  if (SET.autosave) DB.put('media', { id, pid: P ? P.id : null, kind, blob, name, w: s.w, h: s.h, dur: s.dur, thumb: s.thumb }).catch(() => { });
+  if (kind === 'image') { const f = await fastImage(blob); SRC[id] = { kind, img: f.img, url, w: f.w, h: f.h, dur: 3600, thumb: smallThumb(f.img, f.w, f.h), name, blob }; }
+  else { const i = await probe(url); SRC[id] = { kind, url, w: i.w, h: i.h, dur: i.dur, thumb: '', name, blob }; }
+  const s = SRC[id], pid = P ? P.id : null;
+  // saving big videos to the device happens a moment later, so the editor stays smooth while you start editing
+  if (SET.autosave) setTimeout(() => DB.put('media', { id, pid, kind, blob, name, w: s.w, h: s.h, dur: s.dur, thumb: s.thumb }).catch(() => { }), kind === 'video' ? 2500 : 300);
   if (kind === 'video') setTimeout(() => videoThumb(id), 50);
   return id;
 }
@@ -719,20 +720,46 @@ function pickMime() { if (!window.MediaRecorder) return null; for (const m of ['
 let exQ = SET.quality, exBlob = null, exMime = '', rec = null;
 function exportUI(state) {
   const m = pickMime();
-  if (state === 'start') modal(`<h2>Export video</h2><p class="hint">${fmt(total())} long · ${P.aspect} · ${SET.fps} fps. Export runs as fast as the video plays.</p><label class="hint">Quality</label><div class="chips">${[[720, '720p · fastest'], [1080, '1080p HD'], [1440, '1440p 2K']].map(([q, n]) => `<button class="c ${exQ === q ? 'on' : ''}" data-q="${q}">${n}</button>`).join('')}</div>${m === null ? `<p class="note"><b>This browser can't export video.</b> Open Snip in Chrome, Safari or Samsung Internet.</p>` : ''}<div class="acts" style="justify-content:flex-end;margin-top:14px"><button class="btn" data-close>Cancel</button><button class="btn pri" id="exGo" ${m === null || !total() ? 'disabled' : ''}>Start export</button></div>`);
+  if (state === 'start') modal(`<h2>Export video</h2><p class="hint">${fmt(total())} long · ${P.aspect} · ${SET.fps} fps. Fast export makes a proper MP4 that shows the right length in every gallery app.</p><label class="hint">Quality</label><div class="chips">${[[720, '720p · fastest'], [1080, '1080p HD'], [1440, '1440p 2K']].map(([q, n]) => `<button class="c ${exQ === q ? 'on' : ''}" data-q="${q}">${n}</button>`).join('')}</div>${m === null ? `<p class="note"><b>This browser can't export video.</b> Open Snip in Chrome, Safari or Samsung Internet.</p>` : ''}<div class="acts" style="justify-content:flex-end;margin-top:14px"><button class="btn" data-close>Cancel</button><button class="btn pri" id="exGo" ${m === null || !total() ? 'disabled' : ''}>Start export</button></div>`);
   if (state === 'run') modal(`<h2>Exporting…</h2><div class="bar"><i id="exBar"></i></div><p class="hint" id="exPct">0%. Keep this screen open and awake.</p><div class="acts" style="justify-content:flex-end"><button class="btn" id="exCancel">Cancel</button></div>`);
   if (state === 'done') {
     const ext = exMime.includes('mp4') ? 'mp4' : 'webm', mb = (exBlob.size / 1048576).toFixed(1);
-    modal(`<h2>Your video is ready</h2><video src="${URL.createObjectURL(exBlob)}" controls playsinline></video><p class="hint">${ext.toUpperCase()} · ${mb} MB</p><div class="acts"><button class="btn pri" id="exSave" style="flex:1">Save to phone</button><button class="btn" id="exPost">Post everywhere</button><button class="btn" data-close>Done</button></div><p class="note">${isIOS ? '<b>iPhone / iPad:</b> tap Save to phone, then choose <b>Save Video</b> in the share sheet. It goes into Photos.' : isAnd ? '<b>Android & Samsung:</b> tap Save to phone. It saves to Downloads and shows in Gallery and Google Photos (Downloads album).' : '<b>On a phone:</b> iPhone, pick Save Video in the share sheet. Android and Samsung save to Downloads, which shows in Gallery and Google Photos.'}${ext === 'webm' ? '<br><br>This browser made a WebM file, which iPhones can\'t open. Export from Safari or Chrome for MP4.' : ''}</p><p class="hint" id="saveMsg"></p>`);
+    modal(`<h2>Your video is ready</h2><video src="${URL.createObjectURL(exBlob)}" controls playsinline></video><p class="hint">${ext.toUpperCase()} · ${mb} MB${E.lastExportInfo && E.lastExport && E.lastExport.blob === exBlob ? ` · made in ${E.lastExportInfo.secs.toFixed(1)}s` : ''}</p><div class="acts"><button class="btn pri" id="exSave" style="flex:1">Save to phone</button><button class="btn" id="exPost">Post everywhere</button><button class="btn" data-close>Done</button></div><p class="note">${isIOS ? '<b>iPhone / iPad:</b> tap Save to phone, then choose <b>Save Video</b> in the share sheet. It goes into Photos.' : isAnd ? '<b>Android & Samsung:</b> tap Save to phone. It saves to Downloads and shows in Gallery and Google Photos (Downloads album).' : '<b>On a phone:</b> iPhone, pick Save Video in the share sheet. Android and Samsung save to Downloads, which shows in Gallery and Google Photos.'}${ext === 'webm' ? '<br><br>This browser made a WebM file, which iPhones can\'t open. Export from Safari or Chrome for MP4.' : ''}</p><p class="hint" id="saveMsg"></p>`);
   }
 }
-$('#exportBtn').onclick = () => { pause(); exQ = SET.quality; exportUI('start'); };
+$('#exportBtn').onclick = () => { pause(); exQ = SET.quality; exportUI('start'); FASTX.load().catch(() => { }); };
 $('#postBtn').onclick = () => { pause(); saveProject(); show('post'); };
 $('#mCard').addEventListener('click', e => {
   const q = e.target.closest('[data-q]'); if (q) { exQ = +q.dataset.q; exportUI('start'); }
   if (e.target.id === 'exGo') runExport(); if (e.target.id === 'exCancel') cancelExport(); if (e.target.id === 'exSave') saveVideo(); if (e.target.id === 'exPost') { closeModal(); show('post'); }
 });
+let fastCancel = false;
 async function runExport() {
+  ac();
+  if (await FASTX.supported()) {
+    try { if (await runFastExport()) return; } catch (e) { console.warn('fast export failed', e); if (e && e.message === 'cancelled') { E.exporting = false; setRes(); renderAll(); closeModal(); toast('Export cancelled'); return; } toast('Using standard export on this device'); }
+  }
+  return runRealtimeExport();
+}
+async function runFastExport() {
+  try { const fs = new Set(P.layers.filter(l => l.kind === 'text').map(l => l.font)); await Promise.all([...fs, 'Space Mono'].map(f => document.fonts.load(`${fontW(f) || '400'} 40px "${f}"`))); } catch (e) { }
+  await ensureMusic(); pause();
+  fastCancel = false; E.exporting = true; const keepSel = E.sel; E.sel = null; setRes(exQ);
+  modal(`<h2>Exporting…</h2><div class="bar"><i id="exBar"></i></div><p class="hint" id="exPct">Getting ready…</p><div class="acts" style="justify-content:flex-end"><button class="btn" id="exCancelFast">Cancel</button></div>`);
+  $('#exCancelFast').onclick = () => { fastCancel = true; };
+  wake(true);
+  try {
+    const bitrate = exQ >= 1440 ? 24e6 : exQ >= 1080 ? 14e6 : 7e6;
+    const r = await FASTX.run({ q: exQ, fps: SET.fps, bitrate, cancelled: () => fastCancel, onProgress: (p, msg) => { const b = $('#exBar'), t = $('#exPct'); if (b) b.style.width = Math.round(p * 100) + '%'; if (t) t.textContent = msg; } });
+    exBlob = r.blob; exMime = 'video/mp4'; E.lastExportInfo = r;
+    if (E.lastExport) URL.revokeObjectURL(E.lastExport.url); E.lastExport = { pid: P.id, blob: exBlob, mime: exMime, ext: 'mp4', url: URL.createObjectURL(exBlob) };
+    return true;
+  } finally {
+    wake(false); E.exporting = false; setRes(); E.sel = keepSel; renderAll();
+    if (E.lastExport && E.lastExport.blob === exBlob && !fastCancel) { exportUI('done'); if (!$('#post').hidden) POST.render(); }
+  }
+}
+async function runRealtimeExport() {
   const m = pickMime(); ac();
   try { const fs = new Set(P.layers.filter(l => l.kind === 'text').map(l => l.font)); await Promise.all([...fs, 'Space Mono'].map(f => document.fonts.load(`${fontW(f) || '400'} 40px "${f}"`))); } catch (e) { }
   await ensureMusic();
